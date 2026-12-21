@@ -1,0 +1,22 @@
+{
+  "name": "music-beat-sala-virtual",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Demonstração de sala virtual para a Music Beat Academy",
+  "scripts": {
+    "start": "node server.js",
+    "create-admin": "node create-admin.js",
+    "init-db": "node init-db.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
+    "@electric-sql/pglite-socket": "^0.3.4"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
