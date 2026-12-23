@@ -3,8 +3,9 @@ const { promisify } = require('node:util');
 
 const scrypt = promisify(scryptCallback);
 const sessionLifetime = 8 * 60 * 60 * 1000;
-const sessions = new Map();
 const attempts = new Map();
+const financialAttempts = new Map();
+const recoveryAttempts = new Map();
 
 function randomToken() {
   return randomBytes(32).toString('base64url');
@@ -29,52 +30,51 @@ async function checkPassword(password, credential) {
   return timingSafeEqual(key, Buffer.from(credential.hash, 'hex'));
 }
 function publicUser(user) {
-  return { id: user.id, name: user.name, email: user.email, role: user.role, studentIds: user.studentIds || [] };
+  return { id: user.id, name: user.name, email: user.email, role: user.role, studentIds: user.studentIds || [], ...(user.role === 'teacher' ? { branchId: user.branchId } : {}) };
 }
 function createSession(user, secure, cookiePath = '/') {
-  for (const [key, entry] of sessions) if (entry.expiresAt <= Date.now()) sessions.delete(key);
   const token = randomToken();
-  const session = { id: randomUUID(), userId: user.id, csrf: randomToken(), expiresAt: Date.now() + sessionLifetime };
-  sessions.set(digest(token), session);
+  const session = { id: randomUUID(), userId: user.id, credentialHash: user.credential.hash, tokenHash: digest(token), csrf: randomToken(), expiresAt: Date.now() + sessionLifetime };
   return {
     session,
     cookie: `mba_session=${token}; Path=${cookiePath}; HttpOnly; SameSite=Strict; Max-Age=${sessionLifetime / 1000}${secure ? '; Secure' : ''}`
   };
 }
-function sessionFromRequest(req) {
+function sessionTokenHash(req) {
   const cookie = (req.headers.cookie || '').split(';').map(value => value.trim()).find(value => value.startsWith('mba_session='));
   const token = cookie?.slice('mba_session='.length);
   if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
-  const key = digest(token);
-  const session = sessions.get(key);
-  if (!session) return null;
-  if (session.expiresAt <= Date.now()) { sessions.delete(key); return null; }
-  return session;
+  return digest(token);
 }
-function revokeSession(req) {
-  const session = sessionFromRequest(req);
-  if (!session) return null;
-  for (const [key, value] of sessions) if (value === session) sessions.delete(key);
-  return session;
+function sessionFromRequest(req, data) {
+  const hash = sessionTokenHash(req);
+  return hash ? data.sessions.find(session => session.tokenHash === hash && session.expiresAt > Date.now()) || null : null;
 }
-function revokeUser(userId) {
-  const revoked = [];
-  for (const [key, session] of sessions) {
-    if (session.userId === userId) { sessions.delete(key); revoked.push(session); }
-  }
+function revokeSession(req, data) {
+  const hash = sessionTokenHash(req);
+  if (!hash) return null;
+  const index = data.sessions.findIndex(session => session.tokenHash === hash);
+  return index < 0 ? null : data.sessions.splice(index, 1)[0];
+}
+function revokeUser(userId, data) {
+  const revoked = data.sessions.filter(session => session.userId === userId);
+  data.sessions = data.sessions.filter(session => session.userId !== userId);
   return revoked;
 }
 function clearCookie(secure, cookiePath = '/') {
   return `mba_session=; Path=${cookiePath}; HttpOnly; SameSite=Strict; Max-Age=0${secure ? '; Secure' : ''}`;
 }
-function allowAttempt(address) {
+function allowLimitedAttempt(address, entries) {
   const now = Date.now();
-  for (const [key, entry] of attempts) if (entry.until <= now) attempts.delete(key);
+  for (const [key, entry] of entries) if (entry.until <= now) entries.delete(key);
   const key = address || 'unknown';
-  const entry = attempts.get(key);
+  const entry = entries.get(key);
   if (entry && entry.count >= 12) return false;
   if (entry) entry.count++;
-  else attempts.set(key, { count: 1, until: now + 10 * 60 * 1000 });
+  else entries.set(key, { count: 1, until: now + 10 * 60 * 1000 });
   return true;
 }
-module.exports = { randomToken, digest, validPassword, hashPassword, checkPassword, publicUser, createSession, sessionFromRequest, revokeSession, revokeUser, clearCookie, allowAttempt };
+const allowAttempt = address => allowLimitedAttempt(address, attempts);
+const allowFinancialAttempt = userId => allowLimitedAttempt(userId, financialAttempts);
+const allowRecoveryAttempt = address => allowLimitedAttempt(address, recoveryAttempts);
+module.exports = { randomToken, digest, validPassword, hashPassword, checkPassword, publicUser, createSession, sessionTokenHash, sessionFromRequest, revokeSession, revokeUser, clearCookie, allowAttempt, allowFinancialAttempt, allowRecoveryAttempt };

@@ -5,6 +5,10 @@ function createPostgresStorage(connectionString) {
   pool.on('error', error => console.error('Erro na conexão PostgreSQL:', error.message));
 
   return {
+    async checkReadiness() {
+      const result = await pool.query('SELECT 1 FROM music_beat_academy.app_data WHERE id = 1');
+      if (result.rowCount !== 1) throw new Error('Dados da academia não inicializados.');
+    },
     async read() {
       const result = await pool.query('SELECT data FROM music_beat_academy.app_data WHERE id = 1');
       if (result.rowCount !== 1) throw new Error('Dados da academia não inicializados. Execute npm run init-db.');
