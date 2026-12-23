@@ -306,6 +306,7 @@ function visibleData(user, data) {
       return {
         ...visibleLesson,
         ...(staff && report ? { report } : {}),
+        ...(!staff && report ? { attendanceSummary: { outcome: report.outcome, attendance: report.attendance } } : {}),
         ...(lesson.spaceId ? { spaceName: data.spaces.find(space => space.id === lesson.spaceId)?.name || 'Espaço não encontrado' } : {})
       };
     }),
@@ -1402,13 +1403,25 @@ async function handler(req, res) {
           throw new InvalidInput('Selecione um espaço ativo que aceite a modalidade da aula.');
         }
         const scheduled = [];
+        const conflicts = [];
         for (const value of dates) {
           const item = { id: randomUUID(), studentId: student.id, teacherId: teacher.id, teacher: teacher.name, title: input.title.trim(), startsAt: new Date(value).toISOString(), duration: input.duration, branchId, ...(input.course ? { course: input.course } : {}), ...(mode === 'in_person' ? { mode, spaceId: input.spaceId } : {}), ...(original ? { replacementForId: original.id } : {}) };
-          if (lessonConflicts([...data.lessons, ...scheduled], item, Date.parse(value))) throw new Error('O aluno ou professor já possui uma aula nesse horário.');
+          const reasons = [];
+          if (lessonConflicts([...data.lessons, ...scheduled], item, Date.parse(value))) reasons.push('aluno ou professor já possui aula');
           if (item.spaceId && spaceConflict(data, item.spaceId, Date.parse(value), item.duration, undefined, undefined, scheduled)) {
-            throw new InvalidInput('O espaço já está ocupado nesse horário.');
+            reasons.push('espaço ocupado');
           }
+          const rehearsal = rehearsalConflictWarnings(data, { ...item, studentIds: [item.studentId] }, undefined, false);
+          if (dates.length > 1 && (rehearsal.studentConflict || rehearsal.teacherConflict)) reasons.push('aluno ou professor possui ensaio');
+          if (reasons.length) conflicts.push({ value, reasons });
           scheduled.push(item);
+        }
+        if (conflicts.length) {
+          if (dates.length === 1 && conflicts[0].reasons.includes('aluno ou professor já possui aula')) throw new Error('O aluno ou professor já possui uma aula nesse horário.');
+          if (dates.length === 1) throw new InvalidInput('O espaço já está ocupado nesse horário.');
+          const details = conflicts.map(({ value, reasons }) =>
+            `${new Date(value).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}: ${reasons.join(', ')}`).join('; ');
+          throw new InvalidInput(`Nenhuma aula foi agendada. Conflitos (horário de São Paulo): ${details}.`);
         }
         data.lessons.push(...scheduled);
         if (waiting) {

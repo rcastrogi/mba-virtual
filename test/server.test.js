@@ -195,7 +195,9 @@ test('recorrência é atômica e aulas podem ser remarcadas ou canceladas', asyn
   const lesson = { studentId: 'student-1', teacherId, title: 'Teste Recorrência', startsAt: first.toISOString(), duration: 60 };
   assert.equal((await request('/api/lessons', { ...lesson, occurrences: [lesson.startsAt, next.toISOString()] })).status, 201);
   const before = (await request('/api/data')).data.lessons.length;
-  assert.equal((await request('/api/lessons', { ...lesson, startsAt: next.toISOString(), occurrences: [next.toISOString(), third.toISOString()] })).status, 400);
+  const conflict = await request('/api/lessons', { ...lesson, startsAt: next.toISOString(), occurrences: [next.toISOString(), third.toISOString()] });
+  assert.equal(conflict.status, 400);
+  assert.match(conflict.data.error, /Nenhuma aula foi agendada.*conflitos/i);
   assert.equal((await request('/api/data')).data.lessons.length, before);
   const entry = (await request('/api/data')).data.lessons.find(item => item.title === lesson.title);
   assert.equal((await request(`/api/lessons/${entry.id}/reschedule`, { startsAt: next.toISOString() })).status, 400);
@@ -481,16 +483,23 @@ test('contas, sessões e permissões isolam alunos, professores e responsáveis'
   assert.equal(saved.data.createdBy, teacherId);
   assert.equal((await requestAs(teacher, '/api/data')).data.lessons.find(item => item.id === scheduled.data.id).report.progress, 'Evoluiu');
   assert.equal((await request('/api/data')).data.lessons.find(item => item.id === scheduled.data.id).report.attendance, 'present');
-  assert.equal((await requestAs(student, '/api/data')).data.lessons.find(item => item.id === scheduled.data.id).report, undefined);
-  assert.equal((await requestAs(guardian, '/api/data')).data.lessons.find(item => item.id === scheduled.data.id).report, undefined);
+  for (const account of [student, guardian]) {
+    const visible = (await requestAs(account, '/api/data')).data.lessons.find(item => item.id === scheduled.data.id);
+    assert.equal(visible.report, undefined);
+    assert.deepEqual(visible.attendanceSummary, { outcome: 'held', attendance: 'present' });
+    assert.ok(!JSON.stringify(visible).includes('Evoluiu'));
+  }
   assert.ok(!(await requestAs(otherTeacher, '/api/data')).data.lessons.some(item => item.id === scheduled.data.id));
   assert.equal((await requestAs(teacher, url, { ...report, attendance: 'absent', outcome: 'not_held' })).status, 200);
+  assert.deepEqual((await requestAs(student, '/api/data')).data.lessons.find(item => item.id === scheduled.data.id).attendanceSummary,
+    { outcome: 'not_held', attendance: 'absent' });
   const stored = JSON.parse(await fs.readFile(process.env.DATA_FILE, 'utf8'));
   assert.equal(stored.lessons.find(item => item.id === scheduled.data.id).report.attendance, 'absent');
   for (const action of ['cancel', 'reschedule', 'teacher']) assert.equal((await request(`/api/lessons/${scheduled.data.id}/${action}`, {})).status, 400);
   assert.equal((await requestAs(otherTeacher, `${url}/remove`, {})).status, 403);
   assert.equal((await requestAs(student, `${url}/remove`, {})).status, 403);
   assert.equal((await requestAs(teacher, `${url}/remove`, {})).status, 200);
+  assert.equal((await requestAs(student, '/api/data')).data.lessons.find(item => item.id === scheduled.data.id).attendanceSummary, undefined);
   assert.equal((await requestAs(teacher, `${url}/remove`, {})).status, 400);
   assert.equal((await requestAs(teacher, url, report)).status, 200);
   const cancelled = await request('/api/lessons', { studentId: 'student-2', teacherId, title: 'Cancelada', startsAt: new Date(Date.now() + 401 * 86400000).toISOString(), duration: 60 });

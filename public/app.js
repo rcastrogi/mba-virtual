@@ -141,6 +141,57 @@ function branchName(id) {
 function sortedLessons() {
   return [...state.lessons].sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt));
 }
+function replacementStatus(lesson) {
+  const visited = new Set([lesson.id]);
+  const queue = [lesson.id];
+  const replacements = [];
+  while (queue.length) {
+    const id = queue.shift();
+    for (const item of state.lessons) {
+      if (item.replacementForId !== id || visited.has(item.id)) continue;
+      visited.add(item.id);
+      queue.push(item.id);
+      if (item.status !== 'cancelled') replacements.push(item);
+    }
+  }
+  if (replacements.some(item => item.report?.outcome === 'held')) return 'Concluída';
+  return replacements.some(item => !item.report) ? 'Agendada' : 'Pendente';
+}
+function pendingReplacementLessons(lessons) {
+  const byId = new Map(lessons.map(item => [item.id, item]));
+  return lessons.filter(item => {
+    if (item.status !== 'cancelled') return false;
+    const visited = new Set([item.id]);
+    let parent = byId.get(item.replacementForId);
+    while (parent && !visited.has(parent.id)) {
+      if (parent.status === 'cancelled') return false;
+      visited.add(parent.id);
+      parent = byId.get(parent.replacementForId);
+    }
+    return true;
+  });
+}
+function renderDashboardSummary(lessons) {
+  const today = localDateKey(Date.now());
+  const events = [
+    ...lessons.filter(item => item.status !== 'cancelled').map(item => ({ ...item, label: item.title })),
+    ...state.bookings.filter(item => item.status !== 'cancelled').map(item => ({ ...item, label: `Ensaio · ${item.bandTitle}` }))
+  ].filter(item => localDateKey(item.startsAt) === today).sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt));
+  const participant = ['student', 'guardian'].includes(state.user.role);
+  const pending = state.user.role === 'admin'
+    ? `${state.waitlist.filter(item => item.status === 'waiting').length} interesse(s) na lista de espera · ${pendingReplacementLessons(lessons).filter(item => replacementStatus(item) === 'Pendente').length} reposição(ões) pendente(s).`
+    : state.user.role === 'teacher'
+      ? `${lessons.filter(item => item.status !== 'cancelled' && !item.report && Date.parse(item.startsAt) <= Date.now()).length} aula(s) aguardando relatório.`
+      : `${state.notices.filter(item => !item.read).length} aviso(s) não marcado(s) como lido(s).`;
+  $('#dashboard-summary').innerHTML = `<p>${escapeHtml(pending)}</p>` + (events.map(item =>
+    `<div class="learning-item"><strong>${escapeHtml(item.label)}</strong><small>${escapeHtml(timeFormat.format(new Date(item.startsAt)))} · ${item.duration} min</small></div>`
+  ).join('') || '<p class="empty-state">Nenhuma aula ou ensaio hoje.</p>');
+  $('#participant-progress-panel').classList.toggle('hidden', !participant);
+  const reports = participant ? lessons.filter(item => item.attendanceSummary) : [];
+  $('#participant-progress').innerHTML = reports.map(item =>
+    `<div class="learning-item"><strong>${escapeHtml(studentName(item.studentId))} · ${escapeHtml(item.title)}</strong><small>${escapeHtml(dateTimeFormat.format(new Date(item.startsAt)))} · ${item.attendanceSummary.outcome === 'held' ? 'Realizada' : 'Não realizada'} · ${item.attendanceSummary.attendance === 'present' ? 'Presente' : 'Ausente'}</small></div>`
+  ).join('') || '<p class="empty-state">Nenhuma frequência registrada.</p>';
+}
 function lessonRow(lesson) {
   const date = new Date(lesson.startsAt);
   const parts = dateFormat.formatToParts(date);
@@ -166,6 +217,10 @@ function render() {
   const empty = '<div class="empty-state"><strong>Ainda não há aulas por aqui.</strong>Agende uma aula para começar a fazer som.</div>';
   $('#dashboard-lessons').innerHTML = future.length ? future.slice(0, 3).map(lessonRow).join('') : empty;
   $('#lessons-list').innerHTML = lessons.length ? lessons.map(lessonRow).join('') : empty;
+  renderDashboardSummary(lessons);
+  $('#replacement-list').innerHTML = state.user.role === 'admin' ? pendingReplacementLessons(lessons).map(item =>
+    `<div class="student-row"><div class="row-info"><strong>${escapeHtml(studentName(item.studentId))} · ${escapeHtml(item.title)}</strong><small>${escapeHtml(dateTimeFormat.format(new Date(item.startsAt)))} · ${replacementStatus(item)}</small></div><button class="button button-outline" data-replacement="${escapeHtml(item.id)}">Agendar reposição</button></div>`
+  ).join('') || '<p class="empty-state">Nenhuma aula cancelada.</p>' : '';
   $('#students-list').innerHTML = state.students.length ? state.students.map(student => `<div class="student-row"><div class="student-avatar">${escapeHtml(student.name.split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase())}</div><div class="row-info"><strong>${escapeHtml(student.name)}</strong><small>${escapeHtml(student.instruments.join(', '))} · ${escapeHtml(student.email)} · ${escapeHtml(branchName(student.branchId))}</small>${state.minorsWithoutGuardians.includes(student.id) ? '<small>⚠ Menor sem conta ativa de responsável vinculada.</small>' : ''}</div>${state.user.role === 'admin' ? `<button class="button button-outline" data-edit-student="${escapeHtml(student.id)}">Editar cadastro</button>` : ''}</div>`).join('') : '<div class="empty-state">Nenhum aluno cadastrado.</div>';
   $('#branches-list').innerHTML = state.branches.map(branch => `<div class="student-row"><div class="row-info"><strong>${escapeHtml(branch.name)}</strong></div><button class="button button-outline" data-edit-branch="${escapeHtml(branch.id)}">Editar</button></div>`).join('');
   const branches = state.branches.map(branch => [branch.id, branch.name]);
@@ -911,7 +966,7 @@ function resetSession() {
   state.room = null;
   for (const dialog of $$('dialog[open]')) dialog.close();
   for (const form of $$('dialog form')) form.reset();
-  for (const id of ['dashboard-lessons', 'lessons-list', 'students-list', 'modalities-list', 'branches-list', 'teachers-list', 'materials-list', 'studies-list', 'bands-list', 'accounts-list', 'audit-list', 'room-materials', 'tracking-summary', 'tracking-reports', 'tracking-evaluations', 'spaces-list', 'space-schedule', 'bookings-list', 'participant-bookings-list', 'waitlist-list', 'weekly-calendar', 'notices-list', 'notice-unread']) $(`#${id}`).replaceChildren();
+  for (const id of ['dashboard-lessons', 'dashboard-summary', 'participant-progress', 'replacement-list', 'lessons-list', 'students-list', 'modalities-list', 'branches-list', 'teachers-list', 'materials-list', 'studies-list', 'bands-list', 'accounts-list', 'audit-list', 'room-materials', 'tracking-summary', 'tracking-reports', 'tracking-evaluations', 'spaces-list', 'space-schedule', 'bookings-list', 'participant-bookings-list', 'waitlist-list', 'weekly-calendar', 'notices-list', 'notice-unread']) $(`#${id}`).replaceChildren();
   $('#calendar-filters').reset();
   for (const name of ['branch', 'teacher', 'course', 'space']) $('#calendar-filters').elements[name].replaceChildren();
   clearLessonContext();

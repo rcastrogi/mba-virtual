@@ -93,6 +93,13 @@ test('ensaios preservam integrantes, alertam conflitos e restringem registros', 
 
   const later = new Date(Date.now() + 2001 * 86400000).toISOString();
   const second = await request('/api/bookings', { bandId: band.data.id, spaceId: studio.data.id, startsAt: later, duration: 60 });
+  const firstInSeries = new Date(Date.parse(later) - 7 * 86400000).toISOString();
+  const countBefore = (await request('/api/data')).data.lessons.length;
+  const series = await request('/api/lessons', { studentId: 'student-2', teacherId, title: 'Série com ensaio', startsAt: firstInSeries,
+    occurrences: [firstInSeries, later], duration: 60 });
+  assert.equal(series.status, 400);
+  assert.match(series.data.error, /ensaio/);
+  assert.equal((await request('/api/data')).data.lessons.length, countBefore);
   const otherLesson = await request('/api/lessons', { studentId: 'student-2', teacherId, title: 'Conflito inverso', startsAt: later, duration: 60 });
   assert.equal(second.status, 201);
   assert.equal(otherLesson.status, 201);
